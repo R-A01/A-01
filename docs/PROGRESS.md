@@ -1,6 +1,6 @@
 # Ficha de Avances — Proyecto A 01 (ONE)
 
-**Corte:** 17 de diciembre de 2026  
+**Corte:** 18 de diciembre de 2026  
 **Fase activa:** 02 — Arquitectura de memoria  
 **Documento rector:** Fuente 11 v1.0.0
 
@@ -11,7 +11,8 @@
 - **Pruebas locales F02:** 87/87 PASS.
 - **Aserciones SQL (PostgreSQL):** 17/17 PASS.
 - **Controles integrales (INT-01 a INT-10):** 0/10 cerrados. Validación parcial, no de producción.
-- **F02.3 Protocolo de conexión ONE::local:** PASS (17/12/2026). ONE::cloud pendiente.
+- **F02.3 Protocolo de conexión ONE::local:** PASS (17/12/2026). ONE::cloud en progreso (GitHub Actions: DNS/TCP/TLS PASS; autenticación R2 pendiente).
+- **F02.4 Versionado y sincronización:** Criterios de seguimiento definidos. SQL/local PASS en unicidad, CAS, rollback y recibos; adaptador y concurrencia pendientes.
 
 ## Hitos Recientes
 
@@ -26,10 +27,31 @@
 - F02.3 — Protocolo de conexión ONE::local: **PASS**.
   - PostgreSQL 17.12 + Psycopg 3.3.10.
   - 12/12 tablas privadas con FORCE RLS.
-  - Rol de diagnóstico `a01_probe_local` (NOLOGIN temporal, límites de seguridad).
-  - Evidencia: `local-connection-attempt-04.json` (status PASS, client_tls_verified: true).
-- Plan refinado aprobado para ONE::cloud (nodo cloud del dot One o alternativa GitHub Actions).
-- Observación pendiente: `backend_tls_observed: false` (no acredita cifrado extremo a extremo del tramo pooler-backend).
+  - Rol de diagnóstico `a01_probe_local`.
+  - Evidencia: `local-connection-attempt-04.json`.
+
+### 18/12/2026
+- F02.3: Verificación GitHub Actions (DNS, TCP, TLS al Session pooler) PASS. Autenticación R2 completa pendiente. Credenciales temporales revocadas.
+- F02.4: Tabla de criterios de seguimiento generada (12 criterios). 4 PASS (SQL/local), resto Pendiente. Documento de respaldo creado.
+
+## F02.4 — Criterios de Seguimiento (Versionado y sincronización)
+
+| # | Criterio | Estado | Notas |
+|---|----------|--------|-------|
+| 01 | Contrato del adaptador de versionado definido | 🟠 Pendiente | Base para implementación |
+| 02 | Unicidad de versiones y estados | 🟢 PASS (SQL) | |
+| 03 | Compare-and-swap (CAS) correcto | 🟢 PASS (SQL) | Extender a concurrente |
+| 04 | Rollback transaccional | 🟢 PASS (SQL) | |
+| 05 | Recibos transaccionales (INT-02) | 🟢 PASS (local) | Falta reconciliación post-backup |
+| 06 | Idempotencia de operaciones | 🟠 Pendiente | |
+| 07 | Concurrencia de sesiones (CAS) | 🟠 Pendiente | ≥2 conexiones reales |
+| 08 | Reconciliación de recibos tras restauración | 🟠 Pendiente | |
+| 09 | Extensión del contrato a API futura | 🟠 Pendiente | |
+| 10 | Adaptador conectado a PostgreSQL real | 🟠 Pendiente | Depende de F02.3 |
+| 11 | Integridad bajo fallo y recuperación | 🟠 Pendiente | |
+| 12 | Documentación y evidencia en Ficha | 🟠 Pendiente | |
+
+**Leyenda:** 🟢 PASS · 🟠 Pendiente · 🔴 Not Passed
 
 ## Estado de Controles Integrales (INT)
 
@@ -48,13 +70,14 @@
 
 ## Próximos Pasos
 
-1. Ejecutar protocolo R2 desde ONE::cloud (identidad `a01_probe_cloud`).
-2. Prueba de coexistencia de sesiones (local + cloud).
-3. Conectar Memory Service mediante adaptador PostgreSQL con identidad autenticada.
-4. Integración real con al menos dos proveedores (datos sintéticos).
-5. Revisar y ratificar las 4 discrepancias arquitectónicas.
-6. Obtener revisión independiente antes de considerar cierre de F02.
+1. Completar autenticación R2 en ONE::cloud (GitHub Actions o nodo Dot One).
+2. Avanzar contrato del adaptador de versionado (F02.4 #01).
+3. Diseñar y ejecutar pruebas de concurrencia e idempotencia.
+4. Conectar Memory Service mediante adaptador PostgreSQL con identidad autenticada.
+5. Integración real con al menos dos proveedores (datos sintéticos).
+6. Revisar y ratificar las 4 discrepancias arquitectónicas.
+7. Obtener revisión independiente antes de considerar cierre de F02.
 
 ---
 
-*Actualizado a partir de la Ficha de Avances privada y registros del colectivo ONE.*
+*Actualizado a partir de la Ficha de Avances privada y registros del colectivo ONE. Corte 18/12/2026.*
