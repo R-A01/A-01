@@ -1,4 +1,4 @@
-"""F02.4 / 0.1.7-rc2-rev03. PostgreSQL adapter against the existing a01_memory schema."""
+"""F02.4 / 0.1.7-rc2-rev04. PostgreSQL adapter against the existing a01_memory schema."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import math
+import re
 from typing import Any, Callable
 from uuid import UUID, uuid5
 
@@ -17,6 +18,10 @@ from psycopg.rows import dict_row
 
 _NAMESPACE = UUID("9e11813a-508b-43d9-83f1-51c8ecba1152")
 _ACTION = "f024.versioning.receipt.v1"
+_EVIDENCE_POLICY = "rev04-v1"
+_EVIDENCE_OPERATIONS = frozenset({"confirm_version", "resolve_conflict"})
+_UTC_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)")
+
 _CONTROLLED = frozenset({
     "VERSION_MISMATCH", "PARENT_VERSION_MISMATCH", "CONFLICT_DETECTED",
     "EVIDENCE_INVALID", "SUPPRESSED", "CONFLICT_NOT_FOUND", "PROPOSAL_NOT_FOUND",
@@ -195,6 +200,10 @@ class VersioningAdapter:
                     raise VersioningError("IDEMPOTENCY_CONFLICT")
                 if details["error"]:
                     raise VersioningError(details["error"], receipt_id=receipt_id)
+                if operation in _EVIDENCE_OPERATIONS and details.get("evidence_policy") != _EVIDENCE_POLICY:
+                    # Preserve old receipts, but do not replay historical
+                    # successes that were never verified under this policy.
+                    raise VersioningError("EVIDENCE_INVALID", "Historical result requires review")
                 return {**details["response"],"idempotent":True}
             legacy = self._one("""SELECT 1 FROM a01_memory.command_receipts
                 WHERE actor_id=%s AND project_id=%s AND operation=%s AND request_id=%s""",
@@ -292,10 +301,35 @@ class VersioningAdapter:
             (self.project_id,logical,version,self.actor,self.provider,_json(evidence)))
 
     @staticmethod
-    def _evidence(evidence, log):
-        if not isinstance(evidence,dict) or not evidence:
-            raise VersioningError("EVIDENCE_INVALID")
-        log["evidence_hash"] = _digest(_json(evidence))
+    def _content_hash(stored_text: str) -> str:
+        return "sha256:" + sha256(stored_text.encode("utf-8")).hexdigest()
+
+    def _evidence(self, evidence, log, *, kinds, target, resolution_content=False):
+        """Validate the claim and its binding, not the factual truth of the claim."""
+        required = {"type", "source", "timestamp_utc", "verdict", "target", "hash"}
+        if resolution_content:
+            required.add("resolution_content")
+        if not isinstance(evidence,dict) or set(evidence) != required:
+            raise VersioningError("EVIDENCE_INVALID", "Incomplete or unexpected evidence fields")
+        if evidence["type"] not in kinds or evidence["verdict"] != "supports":
+            raise VersioningError("EVIDENCE_INVALID", "Evidence must support this operation")
+        if evidence["source"] != self.actor:
+            raise VersioningError("EVIDENCE_INVALID", "Evidence source differs from the authenticated actor")
+        stamp = evidence["timestamp_utc"]
+        if not isinstance(stamp,str) or _UTC_TIMESTAMP.fullmatch(stamp) is None:
+            raise VersioningError("EVIDENCE_INVALID", "Expected an explicit UTC timestamp")
+        try:
+            datetime.fromisoformat(stamp)
+        except ValueError as exc:
+            raise VersioningError("EVIDENCE_INVALID", "Invalid UTC timestamp") from exc
+        if not isinstance(evidence["target"],dict) or _json(evidence["target"]) != _json(target):
+            raise VersioningError("EVIDENCE_INVALID", "Evidence does not match the intended version")
+        body = {key:value for key,value in evidence.items() if key != "hash"}
+        expected = "sha256:" + _digest(_json(body))
+        if evidence["hash"] != expected:
+            raise VersioningError("EVIDENCE_INVALID", "Evidence digest does not match")
+        log["evidence_hash"] = expected.removeprefix("sha256:")
+        log["evidence_policy"] = _EVIDENCE_POLICY
 
     def propose_version(self, object_id, content, expected_parent_version, metadata, idempotency_key):
         logical = _uuid(object_id)
@@ -318,7 +352,6 @@ class VersioningAdapter:
     def confirm_version(self, proposal_id, evidence, idempotency_key):
         proposal = _uuid(proposal_id)
         def apply(log,_):
-            self._evidence(evidence,log)
             resolved = self._read_receipt(proposal,proposal=True)
             if not resolved:
                 raise VersioningError("PROPOSAL_NOT_FOUND")
@@ -329,12 +362,17 @@ class VersioningAdapter:
             self._ensure_visible(logical,obj)
             before = obj["head_version"]
             log["before"] = before
-            draft = self._one("""SELECT v.base_version,s.status FROM a01_memory.memory_versions v
+            draft = self._one("""SELECT v.base_version,v.content,s.status FROM a01_memory.memory_versions v
                 JOIN a01_memory.version_states s USING (project_id,logical_id,version)
                 WHERE v.project_id=%s AND v.logical_id=%s AND v.version=%s""",
                 (self.project_id,logical,version))
             if not draft or draft["status"] != "proposed" or draft["base_version"] != (before or 0):
                 raise VersioningError("CONFLICT_DETECTED")
+            self._evidence(evidence,log,kinds=("confirmation","validation"),target={
+                "project_id":self.project_id,"object_id":logical,"proposal_id":proposal,
+                "version":version,"base_version":draft["base_version"],
+                "content_hash":self._content_hash(draft["content"]),
+            })
             self._activate(logical,before,version)
             self._validate(logical,version,evidence)
             log["after"] = version
@@ -365,7 +403,6 @@ class VersioningAdapter:
         def apply(log,_):
             if resolution_strategy not in ("keep_latest","merge","manual"):
                 raise VersioningError("INVALID_STRATEGY")
-            self._evidence(evidence,log)
             obj = self._object(logical,lock=True)
             self._ensure_visible(logical,obj)
             before = obj["head_version"]
@@ -393,10 +430,16 @@ class VersioningAdapter:
                 content = None
                 metadata = latest
             else:
-                if "resolution_content" not in evidence:
-                    raise VersioningError("EVIDENCE_INVALID")
+                if not isinstance(evidence,dict) or "resolution_content" not in evidence:
+                    raise VersioningError("EVIDENCE_INVALID", "Resolved content is required")
                 content,metadata = self._content(evidence["resolution_content"]),{}
-            version = self._new_version(logical,obj,content,metadata,stored_text=stored_text)
+            text_to_store = stored_text if stored_text is not None else _json(content)
+            self._evidence(evidence,log,kinds=("resolution",),target={
+                "project_id":self.project_id,"object_id":logical,"conflict_id":conflict["conflict_id"],
+                "left_version":conflict["left_version"],"right_version":conflict["right_version"],
+                "base_version":before,"strategy":resolution_strategy,"content_hash":self._content_hash(text_to_store),
+            },resolution_content=resolution_strategy in ("merge","manual"))
+            version = self._new_version(logical,obj,content,metadata,stored_text=text_to_store)
             self._activate(logical,before,version)
             self._validate(logical,version,evidence)
             changed = self.conn.execute("""UPDATE a01_memory.conflicts SET resolved_version=%s

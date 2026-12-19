@@ -9,6 +9,7 @@ import os
 import sys
 
 import psycopg
+from evidence_fixture import confirmation_for,resolution_for
 from versioning_adapter import VersioningAdapter, VersioningError, __file__ as adapter_file
 
 port = int(sys.argv[1])
@@ -68,10 +69,10 @@ def invoke(a,op,key,change=False):
     if op=="propose_version":
         return a.propose_version(proposed_obj,{"candidate": "changed" if change else "A"},1,{},key)
     if op=="confirm_version":
-        return a.confirm_version(confirmation_proposal, {} if change else ev,key)
+        return a.confirm_version(confirmation_proposal, {} if change else confirmation_evidence,key)
     if op=="cas_update":
         return a.cas_update(cas_obj,1,{"candidate": "changed" if change else "A"},key)
-    return a.resolve_conflict(conflict_obj,"keep_latest",ev,key)
+    return a.resolve_conflict(conflict_obj,"keep_latest",ev if change else conflict_evidence,key)
 
 def snapshot(db):
     # Limit every query to the four synthetic objects and the scoped project.
@@ -89,7 +90,10 @@ def snapshot(db):
     return out
 
 with session() as (db,a,_):
-    confirmation_proposal=a.propose_version(confirmed_obj,{"candidate":"C"},1,{},"setup-confirm")["proposal_id"]
+    confirm_seed=a.propose_version(confirmed_obj,{"candidate":"C"},1,{},"setup-confirm")
+    confirmation_proposal=confirm_seed["proposal_id"]
+    confirmation_evidence=confirmation_for(db,a,confirmed_obj,confirm_seed)
+    conflict_evidence=resolution_for(db,a,conflict_obj)
     initial={op:invoke(a,op,"original") for op in ops}
 
 with session() as (db,a,pid):

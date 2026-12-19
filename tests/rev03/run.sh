@@ -8,7 +8,7 @@ root="$(git rev-parse --show-toplevel)"
 git -C "$root" diff --quiet HEAD -- src/versioning_adapter.py tests/rev03
 printf 'Commit exacto del ejecutor: %s\n' "$(git -C "$root" rev-parse HEAD)"
 pgbin="$(cd "${PG_BIN:?Point PG_BIN at PostgreSQL 17.12 binaries}" && pwd)"
-export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$root/src:$root/tests/rev04${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 python="${PYTHON_BIN:-python3}"
 lab="$(mktemp -d "${TMPDIR:-/tmp}/a01-rev03.XXXXXX")"
