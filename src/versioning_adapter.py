@@ -1,4 +1,4 @@
-"""F02.4 / 0.1.7-rc2-rev04. PostgreSQL adapter against the existing a01_memory schema."""
+"""F02.4 / 0.1.7-rc2. PostgreSQL adapter against the existing a01_memory schema."""
 
 from __future__ import annotations
 

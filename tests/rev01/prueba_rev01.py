@@ -11,6 +11,7 @@ import sys
 import psycopg
 
 assert psycopg.__version__ == "3.2.13", "Expected Psycopg 3.2.13"
+from evidence_fixture import confirmation_for,resolution_for
 from versioning_adapter import VersioningAdapter, VersioningError
 
 port = int(sys.argv[1])
@@ -34,9 +35,9 @@ for path,expected in expected_git.items():
     raw=path.read_bytes()
     assert sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest() == expected
     print(f"GitHub blob: {path.name} {expected}; SHA-256 {sha256(raw).hexdigest()}")
-assert sha256(source.read_bytes()).hexdigest()=="77a71788cb9b4759b2a65a186255802a7858834548e8cf5b92ce2fb2de79f780"
+assert sha256(source.read_bytes()).hexdigest()=="7509d2f89188cf3cd33736bc890faec28dffb4a4cc95cf6dd79378f8b7f874cf"
 print("REV-01 |",datetime.now(timezone.utc).isoformat(),"| loopback exclusivo; datos sintéticos")
-print("Adaptador base: d06f5b6356aec905b10040aa48ce3c13affe500a. Migración REV-01 probada por separado.")
+print("Adaptador v0.1.7-rc2. Migración REV-01 aplicada en la réplica desechable.")
 print("El archivo GitHub de ejecución solo lista el trigger. Esta prueba añade comprobaciones verificables.")
 print("Psycopg:",psycopg.__version__,"| esquema semilla SHA-256:",sha256(ddl.read_bytes()).hexdigest())
 
@@ -111,8 +112,8 @@ with session(app) as (db,pid):
     adapter=VersioningAdapter(db,"rev01-lab","fixture-a",suppression_gate=lambda p,l: p=="fixture-a")
     obj=UUID(int=2)
     proposal=adapter.propose_version(obj,{"synthetic":True},1,{},"proposal")
-    confirm=adapter.confirm_version(proposal["proposal_id"],{"synthetic":True},"confirmation")
-    resolved=adapter.resolve_conflict(UUID(int=23),"keep_latest",{"synthetic":True},"resolution")
+    confirm=adapter.confirm_version(proposal["proposal_id"],confirmation_for(db,adapter,obj,proposal),"confirmation")
+    resolved=adapter.resolve_conflict(UUID(int=23),"keep_latest",resolution_for(db,adapter,UUID(int=23)),"resolution")
     try:
         adapter.cas_update(obj,99,{},"rejected")
     except VersioningError as e:

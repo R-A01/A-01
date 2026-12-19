@@ -13,7 +13,7 @@ python="${PYTHON_BIN:-python3}"
 : "${REV01_ORIGINAL:?Set REV01_ORIGINAL to the original REV-01_ejecucion_laboratorio.sql}"
 export REV01_SCHEMA REV01_FIXTURE REV01_ORIGINAL
 export REV01_ROOT="$root"
-export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$root/src:$root/tests/rev04${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 [[ -x "$pg_bin/postgres" ]] || exit 2
 [[ "$("$pg_bin/postgres" --version)" == *" 17.12" ]] || exit 2
