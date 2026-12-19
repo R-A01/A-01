@@ -2,10 +2,10 @@
 Adaptador de Versionado — Implementación de referencia
 F02.4 — Versionado y sincronización
 
-Versión: 0.1.2-propose+cas
+Versión: 0.1.3-propose+cas+parent
 Fecha: 19 de diciembre de 2026
 Contrato de referencia: F02.4_Contrato_Adaptador_Versionado_v0.1.1-draft
-Estado: propose_version + idempotencia + cas_update implementados.
+Estado: propose_version (con verificación de parent) + cas_update implementados.
          Resto de métodos siguen como NotImplementedError.
          Ningún control se declara PASS sin evidencia verificable.
 """
@@ -44,13 +44,6 @@ class VersioningError(Exception):
 
 
 class VersioningAdapter:
-    """
-    Adaptador de Versionado.
-
-    Todas las operaciones mutantes se ejecutan dentro de una transacción.
-    El ámbito (project_id) y el actor provienen exclusivamente del contexto del servidor.
-    """
-
     def __init__(self, conn: psycopg.Connection, actor: str, project_id: str):
         self.conn = conn
         self.actor = actor
@@ -71,10 +64,23 @@ class VersioningAdapter:
 
             self._ensure_not_suppressed(object_id)
 
+            current = self._get_current_version_number(object_id)
+            if expected_parent_version is not None:
+                if current is None or current != expected_parent_version:
+                    raise VersioningError(
+                        "PARENT_VERSION_MISMATCH",
+                        f"Expected parent {expected_parent_version}, found {current}",
+                    )
+            elif current is not None:
+                raise VersioningError(
+                    "PARENT_VERSION_MISMATCH",
+                    "Parent version must be specified when object already has versions",
+                )
+
             proposal_id = uuid.uuid4()
             receipt_id = uuid.uuid4()
             trace_id = uuid.uuid4()
-            proposed_version = (expected_parent_version or 0) + 1
+            proposed_version = (current or 0) + 1
 
             receipt = Receipt(
                 receipt_id=receipt_id,
@@ -82,7 +88,7 @@ class VersioningAdapter:
                 idempotency_key=idempotency_key,
                 object_id=object_id,
                 status="success",
-                version_before=expected_parent_version,
+                version_before=current,
                 version_after=proposed_version,
                 evidence_hash=None,
                 actor=self.actor,
@@ -248,6 +254,6 @@ class VersioningAdapter:
 
 
 if __name__ == "__main__":
-    print("VersioningAdapter — propose_version + cas_update (v0.1.2)")
+    print("VersioningAdapter — propose_version (parent check) + cas_update (v0.1.3)")
     print("Contrato: v0.1.1-draft")
     print("Estado: lógica parcial implementada, sin pruebas ejecutadas")
