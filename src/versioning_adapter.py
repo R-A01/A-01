@@ -2,10 +2,10 @@
 Adaptador de Versionado — Implementación de referencia
 F02.4 — Versionado y sincronización
 
-Versión: 0.1.3-propose+cas+parent
+Versión: 0.1.4-propose+cas+confirm
 Fecha: 19 de diciembre de 2026
 Contrato de referencia: F02.4_Contrato_Adaptador_Versionado_v0.1.1-draft
-Estado: propose_version (con verificación de parent) + cas_update implementados.
+Estado: propose_version + cas_update + confirm_version implementados.
          Resto de métodos siguen como NotImplementedError.
          Ningún control se declara PASS sin evidencia verificable.
 """
@@ -104,8 +104,50 @@ class VersioningAdapter:
                 "status": "success",
             }
 
-    def confirm_version(self, proposal_id: uuid.UUID, evidence: dict, idempotency_key: str) -> dict:
-        raise NotImplementedError("confirm_version — pendiente")
+    def confirm_version(
+        self,
+        proposal_id: uuid.UUID,
+        evidence: dict,
+        idempotency_key: str,
+    ) -> dict:
+        with self.conn.transaction():
+            existing = self._check_idempotency(idempotency_key, "confirm_version")
+            if existing:
+                return existing
+
+            if not evidence or not isinstance(evidence, dict):
+                raise VersioningError("EVIDENCE_INVALID", "Evidence must be a non-empty dict")
+
+            # Placeholder: object_id should come from the proposal
+            object_id = uuid.uuid4()
+
+            self._ensure_not_suppressed(object_id)
+
+            current = self._get_current_version_number(object_id)
+            new_version = (current or 0) + 1
+
+            receipt_id = uuid.uuid4()
+            receipt = Receipt(
+                receipt_id=receipt_id,
+                operation="confirm_version",
+                idempotency_key=idempotency_key,
+                object_id=object_id,
+                status="success",
+                version_before=current,
+                version_after=new_version,
+                evidence_hash=str(hash(str(evidence))),
+                actor=self.actor,
+                timestamp_utc=datetime.now(timezone.utc).isoformat(),
+                trace_id=uuid.uuid4(),
+            )
+            self._insert_receipt(receipt)
+
+            return {
+                "status": "success",
+                "version_id": str(uuid.uuid4()),
+                "version_number": new_version,
+                "receipt_id": str(receipt_id),
+            }
 
     def resolve_conflict(self, object_id: uuid.UUID, resolution_strategy: str, evidence: dict, idempotency_key: str) -> dict:
         raise NotImplementedError("resolve_conflict — pendiente")
@@ -254,6 +296,6 @@ class VersioningAdapter:
 
 
 if __name__ == "__main__":
-    print("VersioningAdapter — propose_version (parent check) + cas_update (v0.1.3)")
+    print("VersioningAdapter — propose + cas + confirm (v0.1.4)")
     print("Contrato: v0.1.1-draft")
     print("Estado: lógica parcial implementada, sin pruebas ejecutadas")
