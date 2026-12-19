@@ -1,4 +1,4 @@
-"""F02.4 / 0.1.7-rc1. PostgreSQL adapter against the existing a01_memory schema."""
+"""F02.4 / 0.1.7-rc2-rev03. PostgreSQL adapter against the existing a01_memory schema."""
 
 from __future__ import annotations
 
@@ -111,14 +111,18 @@ class VersioningAdapter:
                  WHERE project_id=%s AND logical_id=%s"""
         return self._one(sql + (" FOR UPDATE" if lock else ""), (self.project_id, logical))
 
-    def _ensure_visible(self, logical, obj):
-        if obj is None:
-            raise VersioningError("OBJECT_NOT_FOUND")
-        if obj["quarantined"] or self._one(
+    def _ensure_not_suppressed(self, logical, obj):
+        # A tombstone can outlive the underlying object.
+        if (obj is not None and obj["quarantined"]) or self._one(
             "SELECT 1 FROM a01_memory.tombstones WHERE project_id=%s AND logical_id=%s",
             (self.project_id, logical),
         ):
             raise VersioningError("SUPPRESSED")
+
+    def _ensure_visible(self, logical, obj):
+        self._ensure_not_suppressed(logical, obj)
+        if obj is None:
+            raise VersioningError("OBJECT_NOT_FOUND")
         if self.suppression_gate is None or self.suppression_gate(self.project_id, logical) is not True:
             raise VersioningError("SUPPRESSION_CHECK_UNAVAILABLE")
 
@@ -155,12 +159,11 @@ class VersioningAdapter:
             (self.actor,self.project_id,oid or "",_ACTION,detail["after"],
              detail["receipt_id"] + ":" + _json(detail)))
 
-    def _mutate(self, operation, key, params, action, *, logical=None):
+    def _mutate(self, operation, key, params, action, *, logical=None, proposal=None):
         if not isinstance(key,str) or not 1 <= len(key) <= 256 or "\0" in key:
             raise VersioningError("INVALID_INPUT", "Invalid idempotency key")
         identity = _json(["f024",self.actor,self.project_id,operation,key])
         receipt_id = self._id(self.actor,self.project_id,operation,key)
-        digest = _digest(_json([operation, self.provider, params]))
         error = None
         with self.conn.transaction():
             if not self._scope():
@@ -170,9 +173,24 @@ class VersioningAdapter:
             # Serialize the full command key, including when contenders target different objects.
             # Row locks then serialize domain changes per object, in this order.
             self.conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (identity,))
+            # Resolve confirmation's logical target without returning a historical
+            # response, then enforce suppression before idempotency or domain checks.
+            # The row lock order stays command -> object. The external fence is
+            # caller-owned and must cover this transaction through commit.
+            if proposal is not None:
+                binding = self._read_receipt(proposal, proposal=True)
+                logical = binding[0]["logical_id"] if binding else None
+            if logical is not None:
+                obj = self._object(logical, lock=True)
+                self._ensure_not_suppressed(logical, obj)
+            else:
+                obj = None
+            digest = _digest(_json([operation, self.provider, params]))
             previous = self._read_receipt(receipt_id)
             if previous:
                 _, details = previous
+                if logical is not None and (obj is not None or details["error"] is None):
+                    self._ensure_visible(logical, obj)
                 if details["fingerprint"] != digest:
                     raise VersioningError("IDEMPOTENCY_CONFLICT")
                 if details["error"]:
@@ -321,7 +339,7 @@ class VersioningAdapter:
             self._validate(logical,version,evidence)
             log["after"] = version
             return {"version_id":str(self._id(self.project_id,logical,version)),"version_number":version}
-        return self._mutate("confirm_version",idempotency_key,[proposal,evidence],apply)
+        return self._mutate("confirm_version",idempotency_key,[proposal,evidence],apply,proposal=proposal)
 
     def cas_update(self, object_id, expected_version, new_state, idempotency_key):
         logical = _uuid(object_id)
